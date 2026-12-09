@@ -11,98 +11,73 @@ permissions:
 
 jobs:
   libmpv:
-    name: Build ${{ matrix.platform }} libmpv
-    runs-on: ubuntu-latest
-    container:
-      image: ubuntu:26.10
-      options: --security-opt seccomp=unconfined
-      env:
-        WINEPREFIX: /tmp/wine
+    name: Fetch ${{ matrix.platform }} libmpv
+    runs-on: windows-2025-vs2026
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: Win32
             arch: i686
-            wine: wine32
+            vcvars: x86
           - platform: x64
             arch: x86_64
-            wine: wine64
-    env:
-      TARGET: ${{ matrix.arch }}-w64-mingw32
-      RUST_TARGET: ${{ matrix.arch }}-pc-windows-gnu
+            vcvars: x64
     steps:
-      - name: Install upstream build tools
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          dpkg --add-architecture i386
-          apt-get update
-          apt-get install --no-install-recommends -y ca-certificates ccache cmake g++-mingw-w64 gcc-multilib git glslang-tools make meson nasm ninja-build pkgconf rustup wget xz-utils ${{ matrix.wine }} wine
-          rustup default stable
-          rustup target add "$RUST_TARGET"
-          git config --global --add safe.directory '*'
-          command -v glslangValidator
-          glslangValidator --version
-          printf '#version 460\n#pragma shader_stage(compute)\n#extension GL_KHR_shader_subgroup_basic : require\nlayout(local_size_x = 1) in;\nvoid main() { bool elected = subgroupElect(); }\n' > /tmp/foo-mpv-shader.comp.glsl
-          glslangValidator -V --target-env spirv1.6 --glsl-version 460 -o /tmp/foo-mpv-shader.spv /tmp/foo-mpv-shader.comp.glsl
-
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
-      - name: Install upstream Meson wraps
-        working-directory: mpv
+      - name: Download latest shinchiro libmpv
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p subprojects
-          meson wrap install mujs
-          meson subprojects download
+          $repo = 'shinchiro/mpv-winbuild-cmake'
+          $release = gh release view --repo $repo --json tagName,assets | ConvertFrom-Json
+          $pattern = '^mpv-dev-${{ matrix.arch }}-\d+-git-[0-9a-f]+\.7z$'
+          $asset = @($release.assets | Where-Object { $_.name -match $pattern })
+          if ($asset.Count -ne 1) {
+            throw "Expected one asset matching $pattern in $repo $($release.tagName), found $($asset.Count)"
+          }
+          $asset = $asset[0]
+          Write-Output "Using $repo $($release.tagName): $($asset.name) ($($asset.digest))"
 
-      - name: Enable subtitle charset detection in mpv recipe
-        run: |
-          git -C mpv apply --check ../patches/mpv-mingw-uchardet.patch
-          git -C mpv apply ../patches/mpv-mingw-uchardet.patch
+          New-Item -ItemType Directory -Path libmpv-dev, artifact -Force | Out-Null
+          $archive = Join-Path 'libmpv-dev' $asset.name
+          gh release download $release.tagName --repo $repo --pattern $asset.name --dir libmpv-dev
+          if ($LASTEXITCODE -ne 0) { throw 'gh release download failed' }
 
-      - name: Stop mpv overriding host app dark mode
-        run: |
-          git -C mpv apply --check ../patches/mpv-no-preferred-app-mode.patch
-          git -C mpv apply ../patches/mpv-no-preferred-app-mode.patch
+          $expected = $asset.digest -replace '^sha256:', ''
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
+          if (-not $expected -or $actual -ne $expected.ToUpperInvariant()) {
+            throw "SHA-256 mismatch for $($asset.name): expected $expected, got $actual"
+          }
 
-      - name: Build with upstream MinGW recipe
-        working-directory: mpv
-        run: |
-          ./ci/build-mingw64.sh
-          ./ci/build-mingw64.sh meson pack
-          grep -q '^#define HAVE_UCHARDET 1$' mingw_build/config.h
-          test -f artifact/libuchardet.dll
+          7z x $archive -olibmpv-dev -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw '7z extraction failed' }
+          Copy-Item -LiteralPath libmpv-dev\libmpv-2.dll -Destination artifact\mpv-2.dll
 
-      - name: Print mpv Meson log
-        if: failure()
-        working-directory: mpv
-        run: |
-          if [ -f mingw_build/meson-logs/meson-log.txt ]; then
-            tail -n 250 mingw_build/meson-logs/meson-log.txt
-          fi
+          "Release: $($release.tagName)", "Asset: $($asset.name)", "Digest: $($asset.digest)" |
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
-      - name: Collect and test libmpv
+      - name: Smoke test libmpv
+        shell: pwsh
         run: |
-          test -f mpv/mingw_build/libmpv-2.dll
-          cp mpv/mingw_build/libmpv-2.dll mpv/artifact/mpv-2.dll
-          # Upstream's test recipe builds debugoptimized and leaves DWARF and
-          # COFF symbols in; strip them like upstream's release recipe does.
-          "$TARGET-strip" --strip-unneeded mpv/artifact/*.dll
-          "$TARGET-gcc-posix" -I mpv/include scripts/smoke-libmpv.c -o mpv/artifact/smoke-libmpv.exe
-          cd mpv/artifact
-          wine ./smoke-libmpv.exe ./mpv-2.dll
-          rm smoke-libmpv.exe
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+            -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          cmd /c "`"$vcvars`" ${{ matrix.vcvars }} && cl /nologo /I libmpv-dev\include scripts\smoke-libmpv.c /Fe:libmpv-dev\smoke-libmpv.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to build smoke test' }
+          .\libmpv-dev\smoke-libmpv.exe .\artifact\mpv-2.dll
+          if ($LASTEXITCODE -ne 0) { throw "libmpv smoke test failed: $LASTEXITCODE" }
 
       - name: Upload libmpv runtime
         uses: actions/upload-artifact@v7
         with:
           name: libmpv-${{ matrix.platform }}
           if-no-files-found: error
-          path: mpv/artifact/*.dll
+          path: artifact/mpv-2.dll
 
   component:
     name: Build ${{ matrix.platform }} Windows component
