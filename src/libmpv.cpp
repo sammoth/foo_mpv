@@ -14,14 +14,14 @@ function_table *get() { return &functions; }
 static pfc::string8 get_dll_path() {
   pfc::string8 path = core_api::get_my_full_path();
   path.truncate(path.scan_filename());
-  path << "mpv\\mpv-2.dll";
+  path << "mpv\\libmpv-2.dll";
   return path;
 }
 
 template <typename T>
 static bool require_export(T symbol, const char* name) {
   if (symbol != nullptr) return true;
-  FB2K_console_formatter() << "mpv: mpv-2.dll is missing required export "
+  FB2K_console_formatter() << "mpv: libmpv-2.dll is missing required export "
                            << name;
   return false;
 }
@@ -65,7 +65,7 @@ class libmpv_loader : public initquit {
 
     if (dll_module == NULL) {
       FB2K_console_formatter()
-          << "mpv: Could not load mpv-2.dll: error code " << GetLastError();
+          << "mpv: Could not load libmpv-2.dll: error code " << GetLastError();
       return;
     }
 
@@ -181,7 +181,7 @@ class libmpv_loader : public initquit {
       FreeLibrary(dll_module);
       dll_module = NULL;
       FB2K_console_formatter()
-          << "mpv: Incompatible mpv-2.dll; video support disabled";
+          << "mpv: Incompatible libmpv-2.dll; video support disabled";
       return;
     }
 

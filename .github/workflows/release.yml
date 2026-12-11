@@ -88,13 +88,13 @@ jobs:
       - name: Collect and test libmpv
         run: |
           test -f mpv/mingw_build/libmpv-2.dll
-          cp mpv/mingw_build/libmpv-2.dll mpv/artifact/mpv-2.dll
+          cp -f mpv/mingw_build/libmpv-2.dll mpv/artifact/libmpv-2.dll
           # Upstream's test recipe builds debugoptimized and leaves DWARF and
           # COFF symbols in; strip them like upstream's release recipe does.
           "$TARGET-strip" --strip-unneeded mpv/artifact/*.dll
           "$TARGET-gcc-posix" -I mpv/include scripts/smoke-libmpv.c -o mpv/artifact/smoke-libmpv.exe
           cd mpv/artifact
-          wine ./smoke-libmpv.exe ./mpv-2.dll
+          wine ./smoke-libmpv.exe ./libmpv-2.dll
           rm smoke-libmpv.exe
 
       - name: Upload libmpv runtime
@@ -198,22 +198,25 @@ jobs:
           name: libmpv-x64
           path: artifacts/runtime/x64
 
-      - name: Package component
+      - name: Package components
         shell: pwsh
         run: |
           .\scripts\package-component.ps1 `
             -Win32Dll .\artifacts\component\Win32\foo_mpv.dll `
             -X64Dll .\artifacts\component\x64\foo_mpv.dll `
-            -Win32Libmpv .\artifacts\runtime\Win32\mpv-2.dll `
-            -X64Libmpv .\artifacts\runtime\x64\mpv-2.dll
-          7z l .\artifacts\foo_mpv.fb2k-component
+            -Win32Libmpv .\artifacts\runtime\Win32\libmpv-2.dll `
+            -X64Libmpv .\artifacts\runtime\x64\libmpv-2.dll
+          7z l .\artifacts\foo_mpv-with-mpv.fb2k-component
+          7z l .\artifacts\foo_mpv-without-mpv.fb2k-component
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v3
         with:
           subject-path: |
-            artifacts/foo_mpv.fb2k-component
-            artifacts/component/*/foo_mpv.dll
+            artifacts/foo_mpv-with-mpv.fb2k-component
+            artifacts/foo_mpv-without-mpv.fb2k-component
+            artifacts/foo_mpv-x86.dll
+            artifacts/foo_mpv-x64.dll
             artifacts/runtime/*/*.dll
 
       - name: Upload workflow artifacts
@@ -222,7 +225,10 @@ jobs:
           name: foo_mpv-release
           if-no-files-found: error
           path: |
-            artifacts/foo_mpv.fb2k-component
+            artifacts/foo_mpv-with-mpv.fb2k-component
+            artifacts/foo_mpv-without-mpv.fb2k-component
+            artifacts/foo_mpv-x86.dll
+            artifacts/foo_mpv-x64.dll
             artifacts/foo_mpv-symbols.zip
 
       - name: Create draft release
@@ -232,7 +238,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $assets = @(
-            '.\artifacts\foo_mpv.fb2k-component',
+            '.\artifacts\foo_mpv-with-mpv.fb2k-component',
+            '.\artifacts\foo_mpv-without-mpv.fb2k-component',
+            '.\artifacts\foo_mpv-x86.dll',
+            '.\artifacts\foo_mpv-x64.dll',
             '.\artifacts\foo_mpv-symbols.zip'
           )
           gh release view $env:GITHUB_REF_NAME *> $null
